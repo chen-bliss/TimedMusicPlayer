@@ -9,11 +9,11 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Image;
 import java.awt.Insets;
-import java.awt.MenuItem;
-import java.awt.PopupMenu;
 import java.awt.Rectangle;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.io.File;
 import java.net.URI;
 import java.net.URL;
@@ -36,8 +36,10 @@ import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSlider;
 import javax.swing.JTabbedPane;
@@ -130,14 +132,15 @@ public class MusicPlayer extends JFrame {
     private boolean scheduleActive;
     private String nowPlaying = "";
     private TrayIcon trayIcon;
-    private PopupMenu trayPopup;
-    private MenuItem trayShowItem;
-    private MenuItem trayHideItem;
-    private MenuItem trayPlayItem;
-    private MenuItem trayPauseItem;
-    private MenuItem trayNextItem;
-    private MenuItem trayStopItem;
-    private MenuItem trayExitItem;
+    private JPopupMenu trayPopup;
+    private javax.swing.JDialog trayMenuHost;
+    private JMenuItem trayShowItem;
+    private JMenuItem trayHideItem;
+    private JMenuItem trayPlayItem;
+    private JMenuItem trayPauseItem;
+    private JMenuItem trayNextItem;
+    private JMenuItem trayStopItem;
+    private JMenuItem trayExitItem;
     private String statusKey = "status.ready";
     private Object[] statusArgs = new Object[0];
     private boolean updatingLanguageCombo;
@@ -147,19 +150,26 @@ public class MusicPlayer extends JFrame {
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setIconImages(IconAssets.getAppIcons());
         initUI();
-        setMinimumSize(new Dimension(920, 660));
-        setSize(960, 700);
-        centerInMaximumWindowBounds();
         setupWindowCloseHandler();
         setupSystemTray();
         applyLanguage();
+        fitAndCenterOnScreen();
         Runtime.getRuntime().addShutdownHook(new Thread(SystemKeepAwake::disableQuietly, "restore-power"));
     }
 
-    private void centerInMaximumWindowBounds() {
+    private void fitAndCenterOnScreen() {
         Rectangle bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        int x = bounds.x + Math.max(0, (bounds.width - getWidth()) / 2);
-        int y = bounds.y + Math.max(0, (bounds.height - getHeight()) / 2);
+        int targetW = 960;
+        int targetH = 720;
+        int width = Math.min(targetW, Math.max(820, bounds.width - 40));
+        int height = Math.min(targetH, Math.max(620, bounds.height - 40));
+        // Keep fully inside the usable desktop area (taskbar excluded)
+        width = Math.min(width, bounds.width);
+        height = Math.min(height, bounds.height);
+        setMinimumSize(new Dimension(Math.min(820, bounds.width), Math.min(600, bounds.height)));
+        setSize(width, height);
+        int x = bounds.x + Math.max(0, (bounds.width - width) / 2);
+        int y = bounds.y + Math.max(0, (bounds.height - height) / 2);
         setLocation(x, y);
     }
 
@@ -316,7 +326,9 @@ public class MusicPlayer extends JFrame {
         JScrollPane controlsScrollPane = new JScrollPane(controlButtonPanel);
         controlsScrollPane.setBorder(null);
         controlsScrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-        controlsScrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        controlsScrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        // Reserve enough height so all control rows are visible without fullscreen
+        controlsScrollPane.setPreferredSize(new Dimension(900, 175));
         south.add(controlsScrollPane, BorderLayout.CENTER);
         south.add(statusPanel, BorderLayout.SOUTH);
 
@@ -505,25 +517,25 @@ public class MusicPlayer extends JFrame {
 
     private void applyTrayLanguage() {
         if (trayShowItem != null) {
-            trayShowItem.setLabel(I18n.t("tray.show"));
+            trayShowItem.setText(I18n.t("tray.show"));
         }
         if (trayHideItem != null) {
-            trayHideItem.setLabel(I18n.t("tray.hide"));
+            trayHideItem.setText(I18n.t("tray.hide"));
         }
         if (trayPlayItem != null) {
-            trayPlayItem.setLabel(I18n.t("tray.play"));
+            trayPlayItem.setText(I18n.t("tray.play"));
         }
         if (trayPauseItem != null) {
-            trayPauseItem.setLabel(I18n.t("tray.pause"));
+            trayPauseItem.setText(I18n.t("tray.pause"));
         }
         if (trayNextItem != null) {
-            trayNextItem.setLabel(I18n.t("tray.next"));
+            trayNextItem.setText(I18n.t("tray.next"));
         }
         if (trayStopItem != null) {
-            trayStopItem.setLabel(I18n.t("tray.stop"));
+            trayStopItem.setText(I18n.t("tray.stop"));
         }
         if (trayExitItem != null) {
-            trayExitItem.setLabel(I18n.t("tray.exit"));
+            trayExitItem.setText(I18n.t("tray.exit"));
         }
         if (trayIcon != null) {
             trayIcon.setToolTip(I18n.t("tray.tooltip", APP_VERSION));
@@ -589,22 +601,39 @@ public class MusicPlayer extends JFrame {
             SystemTray tray = SystemTray.getSystemTray();
             Image image = IconAssets.getTrayIconImage();
 
-            trayPopup = new PopupMenu();
+            // Use Swing JPopupMenu (not AWT PopupMenu) so CJK text renders correctly on Windows
+            trayMenuHost = new javax.swing.JDialog((java.awt.Frame) null);
+            trayMenuHost.setUndecorated(true);
+            trayMenuHost.setAlwaysOnTop(true);
+            trayMenuHost.setSize(0, 0);
+            trayPopup = new JPopupMenu();
             trayPopup.setFont(UiFonts.ui());
-            trayShowItem = createTrayMenuItem();
-            trayHideItem = createTrayMenuItem();
-            trayPlayItem = createTrayMenuItem();
-            trayPauseItem = createTrayMenuItem();
-            trayNextItem = createTrayMenuItem();
-            trayStopItem = createTrayMenuItem();
-            trayExitItem = createTrayMenuItem();
-            trayShowItem.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
-            trayHideItem.addActionListener(e -> SwingUtilities.invokeLater(() -> setVisible(false)));
-            trayPlayItem.addActionListener(e -> SwingUtilities.invokeLater(this::startPlayback));
-            trayPauseItem.addActionListener(e -> SwingUtilities.invokeLater(this::togglePause));
-            trayNextItem.addActionListener(e -> SwingUtilities.invokeLater(this::skipToNext));
-            trayStopItem.addActionListener(e -> SwingUtilities.invokeLater(this::stopPlayback));
-            trayExitItem.addActionListener(e -> SwingUtilities.invokeLater(this::exitApplication));
+            trayPopup.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+                @Override
+                public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                }
+
+                @Override
+                public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) {
+                    if (trayMenuHost != null) {
+                        trayMenuHost.setVisible(false);
+                    }
+                }
+
+                @Override
+                public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) {
+                    if (trayMenuHost != null) {
+                        trayMenuHost.setVisible(false);
+                    }
+                }
+            });
+            trayShowItem = createTrayMenuItem(e -> showMainWindow());
+            trayHideItem = createTrayMenuItem(e -> setVisible(false));
+            trayPlayItem = createTrayMenuItem(e -> startPlayback());
+            trayPauseItem = createTrayMenuItem(e -> togglePause());
+            trayNextItem = createTrayMenuItem(e -> skipToNext());
+            trayStopItem = createTrayMenuItem(e -> stopPlayback());
+            trayExitItem = createTrayMenuItem(e -> exitApplication());
             trayPopup.add(trayShowItem);
             trayPopup.add(trayHideItem);
             trayPopup.addSeparator();
@@ -616,9 +645,20 @@ public class MusicPlayer extends JFrame {
             trayPopup.add(trayExitItem);
 
             applyTrayLanguage();
-            trayIcon = new TrayIcon(image, I18n.t("tray.tooltip", APP_VERSION), trayPopup);
+            trayIcon = new TrayIcon(image, I18n.t("tray.tooltip", APP_VERSION));
             trayIcon.setImageAutoSize(true);
             trayIcon.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
+            trayIcon.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseReleased(MouseEvent e) {
+                    maybeShowTrayMenu(e);
+                }
+
+                @Override
+                public void mousePressed(MouseEvent e) {
+                    maybeShowTrayMenu(e);
+                }
+            });
             tray.add(trayIcon);
             consoleLog(I18n.t("log.trayReady", AppPaths.getOsFamily()));
         } catch (AWTException ex) {
@@ -626,15 +666,36 @@ public class MusicPlayer extends JFrame {
         }
     }
 
-    private MenuItem createTrayMenuItem() {
-        MenuItem item = new MenuItem();
+    private JMenuItem createTrayMenuItem(java.awt.event.ActionListener listener) {
+        JMenuItem item = new JMenuItem();
         item.setFont(UiFonts.ui());
+        item.addActionListener(listener);
         return item;
     }
 
+    private void maybeShowTrayMenu(MouseEvent e) {
+        if (!e.isPopupTrigger() || trayPopup == null || trayMenuHost == null) {
+            return;
+        }
+        final int x = e.getXOnScreen();
+        final int y = e.getYOnScreen();
+        SwingUtilities.invokeLater(() -> {
+            trayMenuHost.setLocation(x, y);
+            trayMenuHost.setVisible(true);
+            trayPopup.show(trayMenuHost, 0, 0);
+        });
+    }
+
     private void showMainWindow() {
-        setVisible(true);
         setExtendedState(JFrame.NORMAL);
+        // Re-center if somehow off-screen (e.g. after display change)
+        Rectangle bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        Rectangle frame = getBounds();
+        if (!bounds.intersects(frame) || frame.x + 80 > bounds.x + bounds.width
+                || frame.y + 80 > bounds.y + bounds.height) {
+            fitAndCenterOnScreen();
+        }
+        setVisible(true);
         toFront();
         requestFocus();
     }
@@ -643,6 +704,10 @@ public class MusicPlayer extends JFrame {
         if (trayIcon != null && SystemTray.isSupported()) {
             SystemTray.getSystemTray().remove(trayIcon);
             trayIcon = null;
+        }
+        if (trayMenuHost != null) {
+            trayMenuHost.dispose();
+            trayMenuHost = null;
         }
     }
 

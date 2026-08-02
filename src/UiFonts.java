@@ -1,5 +1,6 @@
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
+import java.awt.Toolkit;
 import java.util.Enumeration;
 import javax.swing.UIManager;
 import javax.swing.plaf.FontUIResource;
@@ -46,6 +47,18 @@ public final class UiFonts {
     }
 
     private static Font findUiFont(int size) {
+        String sample = "显示窗口中文English";
+        // Prefer the Windows desktop UI font (fixes AWT tray menu tofu squares)
+        try {
+            Object desktopFont = Toolkit.getDefaultToolkit().getDesktopProperty("win.defaultGUI.font");
+            if (desktopFont instanceof Font) {
+                Font derived = ((Font) desktopFont).deriveFont(Font.PLAIN, (float) size);
+                if (derived.canDisplayUpTo(sample) == -1) {
+                    return derived;
+                }
+            }
+        } catch (Exception ignored) {
+        }
         String[] candidates = {
                 "Microsoft YaHei UI",
                 "Microsoft YaHei",
@@ -60,7 +73,7 @@ public final class UiFonts {
                 "SimSun",
                 "Dialog"
         };
-        return firstDisplaying(candidates, size, "显示窗口中文English");
+        return firstDisplaying(candidates, size, sample);
     }
 
     private static Font findMonoFont(int size) {
