@@ -47,12 +47,12 @@ import org.json.JSONObject;
 
 /**
  * Timed Music Player — local folders + streams with daily scheduling.
- * Version 2.1.0
+ * Version 2.2.0
  */
 @SuppressWarnings("serial")
 public class MusicPlayer extends JFrame {
-    private static final long serialVersionUID = 3L;
-    public static final String APP_VERSION = "2.1.0";
+    private static final long serialVersionUID = 4L;
+    public static final String APP_VERSION = "2.2.0";
     private static final String CONFIG_FILE = "config.json";
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
     /** After reboot, catch up a missed schedule within this window. */
@@ -72,7 +72,9 @@ public class MusicPlayer extends JFrame {
     private boolean fadeOutEnabled = true;
     private boolean weekdaysOnly = false;
     private boolean autostartEnabled = false;
+    private boolean preventSleep = false;
     private boolean launchMinimized = false;
+    private boolean suppressKeepAwakePrompt;
     private int totalMusicDuration = 60;
     private float volume = 0.8f;
     private String scheduleTime = "";
@@ -92,6 +94,7 @@ public class MusicPlayer extends JFrame {
     private JCheckBox fadeOutCheckBox;
     private JCheckBox weekdaysOnlyCheckBox;
     private JCheckBox autostartCheckBox;
+    private JCheckBox preventSleepCheckBox;
     private JSlider volumeSlider;
     private JButton playButton;
     private JButton stopButton;
@@ -114,6 +117,7 @@ public class MusicPlayer extends JFrame {
         initUI();
         setupWindowCloseHandler();
         setupSystemTray();
+        Runtime.getRuntime().addShutdownHook(new Thread(SystemKeepAwake::disableQuietly, "restore-power"));
     }
 
     private void initUI() {
@@ -238,6 +242,8 @@ public class MusicPlayer extends JFrame {
         autostartCheckBox = new JCheckBox(AutostartManager.describeSupport());
         autostartCheckBox.setEnabled(AutostartManager.isSupported());
         autostartCheckBox.setSelected(AutostartManager.isEnabled());
+        preventSleepCheckBox = new JCheckBox("强制不关机（可熄屏）");
+        preventSleepCheckBox.setToolTipText("阻止自动睡眠/休眠，屏幕仍可关闭；退出应用后恢复原电源选项");
         playDurationField = new JTextField(String.valueOf(totalMusicDuration), 5);
         volumeSlider = new JSlider(0, 100, Math.round(volume * 100));
         volumeSlider.setMajorTickSpacing(25);
@@ -254,6 +260,7 @@ public class MusicPlayer extends JFrame {
         controlButtonPanel.add(fadeOutCheckBox);
         controlButtonPanel.add(weekdaysOnlyCheckBox);
         controlButtonPanel.add(autostartCheckBox);
+        controlButtonPanel.add(preventSleepCheckBox);
         controlButtonPanel.add(new JLabel("本地音乐总时长(秒):"));
         controlButtonPanel.add(playDurationField);
         controlButtonPanel.add(new JLabel("音量:"));
@@ -280,6 +287,21 @@ public class MusicPlayer extends JFrame {
         scheduleButton.addActionListener(e -> promptAndSchedule());
         cancelScheduleButton.addActionListener(e -> cancelSchedule(true));
         autostartCheckBox.addActionListener(e -> applyAutostartPreference(autostartCheckBox.isSelected(), true));
+        preventSleepCheckBox.addActionListener(e -> {
+            if (preventSleepCheckBox.isSelected()) {
+                if (!scheduleActive && (scheduleTime == null || scheduleTime.isEmpty())) {
+                    preventSleepCheckBox.setSelected(false);
+                    JOptionPane.showMessageDialog(this,
+                            "请先设置定时播放，再启用强制不关机。",
+                            "强制不关机",
+                            JOptionPane.INFORMATION_MESSAGE);
+                    return;
+                }
+                setPreventSleep(true, true);
+            } else {
+                setPreventSleep(false, true);
+            }
+        });
         volumeSlider.addChangeListener(e -> {
             volume = volumeSlider.getValue() / 100f;
             if (currentPlayer != null) {
@@ -311,6 +333,30 @@ public class MusicPlayer extends JFrame {
     }
 
     private void exitApplication() {
+        if (scheduleActive || (scheduleTime != null && !scheduleTime.isEmpty())) {
+            showMainWindow();
+            String timeInfo = (scheduleTime == null || scheduleTime.isEmpty()) ? "（已配置定时）" : scheduleTime;
+            String keepAwakeInfo = SystemKeepAwake.isActive()
+                    ? "\n当前已启用「强制不关机」，退出后将恢复您原来的电源选项（屏幕关闭设置不受影响）。"
+                    : "";
+            int choice = JOptionPane.showConfirmDialog(
+                    this,
+                    "当前仍有定时播放任务：" + timeInfo + "。\n"
+                            + "退出后，本次运行中的定时器将停止；若已开启开机自启，下次登录仍可恢复定时。"
+                            + keepAwakeInfo + "\n\n确定要退出 Timed Music Player 吗？",
+                    "定时播放仍在生效",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            if (choice != JOptionPane.YES_OPTION) {
+                consoleLog("已取消退出，定时任务继续运行");
+                return;
+            }
+        }
+        // Restore OS power policy now; keep user's preventSleep preference in config for next launch
+        if (SystemKeepAwake.isActive()) {
+            SystemKeepAwake.disable();
+            consoleLog("退出前已恢复电源选项（强制不关机已解除）");
+        }
         saveConfigQuietly();
         stopPlayback();
         cancelSchedule(false);
@@ -415,10 +461,14 @@ public class MusicPlayer extends JFrame {
             return;
         }
         String[] parts = timeStr.split(":");
-        scheduleDailyPlayback(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        scheduleDailyPlayback(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), true);
     }
 
     private void scheduleDailyPlayback(int hour, int minute) {
+        scheduleDailyPlayback(hour, minute, false);
+    }
+
+    private void scheduleDailyPlayback(int hour, int minute, boolean promptKeepAwake) {
         Calendar now = Calendar.getInstance();
         Calendar scheduledTime = (Calendar) now.clone();
         scheduledTime.set(Calendar.HOUR_OF_DAY, hour);
@@ -468,9 +518,86 @@ public class MusicPlayer extends JFrame {
         schedulerTimer.setRepeats(false);
         schedulerTimer.start();
         consoleLog("定时播放设置成功，将在 " + scheduledTime.getTime() + " 首次触发。");
-        updateStatus("定时: " + scheduleTime);
+        updateStatus("定时: " + scheduleTime
+                + (SystemKeepAwake.isActive() ? " | 强制不关机" : ""));
         if (autostartCheckBox != null && autostartCheckBox.isSelected() && !AutostartManager.isEnabled()) {
             applyAutostartPreference(true, false);
+        }
+        if (promptKeepAwake && !suppressKeepAwakePrompt) {
+            offerPreventSleepChoice();
+        } else if (preventSleep) {
+            setPreventSleep(true, false);
+        }
+        saveConfigQuietly();
+    }
+
+    private void offerPreventSleepChoice() {
+        int choice = JOptionPane.showConfirmDialog(
+                this,
+                "已设置定时播放 " + scheduleTime + "。\n\n"
+                        + "是否启用「强制不关机」？\n\n"
+                        + "· 启用后：阻止电脑自动睡眠/休眠/待机关机，保证到点可播放\n"
+                        + "· 屏幕仍可正常关闭熄屏，不影响省电熄屏\n"
+                        + "· 您手动退出本应用时，会自动恢复原来的电源选项",
+                "强制不关机",
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.QUESTION_MESSAGE);
+        if (choice == JOptionPane.YES_OPTION) {
+            setPreventSleep(true, true);
+        } else {
+            setPreventSleep(false, false);
+            consoleLog("未启用强制不关机：系统仍可能在定时前自动睡眠");
+        }
+    }
+
+    private void setPreventSleep(boolean enabled, boolean interactive) {
+        if (enabled) {
+            boolean ok = SystemKeepAwake.enable("Timed Music Player 定时播放 " + scheduleTime);
+            preventSleep = ok;
+            if (preventSleepCheckBox != null) {
+                preventSleepCheckBox.setSelected(ok);
+            }
+            if (ok) {
+                consoleLog("已启用强制不关机：阻止自动睡眠，屏幕可正常熄屏");
+                updateStatus("定时: " + scheduleTime + " | 强制不关机");
+                if (interactive) {
+                    JOptionPane.showMessageDialog(this,
+                            "已启用强制不关机。\n屏幕可以照常关闭；退出本应用后会恢复原先电源选项。",
+                            "强制不关机",
+                            JOptionPane.INFORMATION_MESSAGE);
+                }
+            } else {
+                consoleLog("启用强制不关机失败: " + SystemKeepAwake.getLastError());
+                if (interactive) {
+                    JOptionPane.showMessageDialog(this,
+                            "启用强制不关机失败：\n" + SystemKeepAwake.getLastError(),
+                            "强制不关机",
+                            JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        } else {
+            boolean wasActive = SystemKeepAwake.isActive();
+            SystemKeepAwake.disable();
+            preventSleep = false;
+            if (preventSleepCheckBox != null) {
+                preventSleepCheckBox.setSelected(false);
+            }
+            if (wasActive) {
+                consoleLog("已关闭强制不关机，电源选项已恢复");
+                if (interactive) {
+                    JOptionPane.showMessageDialog(this,
+                            "已恢复您原来的电源选项（睡眠/休眠设置）。",
+                            "强制不关机",
+                            JOptionPane.INFORMATION_MESSAGE);
+                }
+            }
+            if (scheduleActive) {
+                updateStatus("定时: " + scheduleTime);
+            }
+            String err = SystemKeepAwake.getLastError();
+            if (err != null && !err.isEmpty()) {
+                consoleLog(err);
+            }
         }
         saveConfigQuietly();
     }
@@ -498,6 +625,7 @@ public class MusicPlayer extends JFrame {
         stopButton.setEnabled(true);
         if (log && wasActive) {
             scheduleTime = "";
+            setPreventSleep(false, false);
             consoleLog("定时播放已取消，手动播放控制已恢复");
             updateStatus("就绪");
             saveConfigQuietly();
@@ -874,6 +1002,7 @@ public class MusicPlayer extends JFrame {
             root.put("weekdaysOnly", weekdaysOnly);
             root.put("scheduleTime", scheduleTime);
             root.put("autostart", autostartCheckBox != null && autostartCheckBox.isSelected());
+            root.put("preventSleep", preventSleepCheckBox != null && preventSleepCheckBox.isSelected());
             root.put("version", APP_VERSION);
             // Prefer jar directory so reboot autostart finds the same config
             File configTarget = resolveConfigFile();
@@ -939,6 +1068,7 @@ public class MusicPlayer extends JFrame {
             weekdaysOnly = root.optBoolean("weekdaysOnly", false);
             scheduleTime = root.optString("scheduleTime", "");
             autostartEnabled = root.optBoolean("autostart", AutostartManager.isEnabled());
+            preventSleep = root.optBoolean("preventSleep", false);
 
             shuffleCheckBox.setSelected(isShuffle);
             fadeOutCheckBox.setSelected(fadeOutEnabled);
@@ -946,6 +1076,7 @@ public class MusicPlayer extends JFrame {
             playDurationField.setText(String.valueOf(totalMusicDuration));
             volumeSlider.setValue(Math.round(volume * 100));
             autostartCheckBox.setSelected(autostartEnabled || AutostartManager.isEnabled());
+            preventSleepCheckBox.setSelected(preventSleep);
 
             consoleLog("加载设置成功: " + configFile.getAbsolutePath());
         } catch (Exception e) {
@@ -958,8 +1089,17 @@ public class MusicPlayer extends JFrame {
             return;
         }
         String[] parts = scheduleTime.split(":");
-        scheduleDailyPlayback(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-        consoleLog("已根据配置恢复定时: " + scheduleTime);
+        suppressKeepAwakePrompt = true;
+        try {
+            scheduleDailyPlayback(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), false);
+        } finally {
+            suppressKeepAwakePrompt = false;
+        }
+        if (preventSleep) {
+            setPreventSleep(true, false);
+        }
+        consoleLog("已根据配置恢复定时: " + scheduleTime
+                + (preventSleep ? "（含强制不关机）" : ""));
     }
 
     private void applyAutostartPreference(boolean enabled, boolean interactive) {

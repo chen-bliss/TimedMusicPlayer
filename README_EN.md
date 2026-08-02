@@ -10,6 +10,7 @@ A Java Swing timed music player for local folders and streams, with daily schedu
 - Stream URL playback with per-source duration
 - Daily schedule, optional weekdays-only mode
 - **Autostart on login** so schedules survive shutdown/reboot; missed alarms within 2 hours are caught up
+- **Force stay awake**: optional after scheduling — blocks auto sleep/hibernate while allowing the display to turn off; restores power policy on exit
 - **Tray / menu bar residency**: closing the window hides to tray (Windows notification area, macOS menu bar)
 - Shuffle, skip, pause/resume (PCM), volume, fade-out, countdown
 - Config save/load and CLI flags
@@ -64,7 +65,22 @@ If the machine was off at the scheduled time and boots within **120 minutes** af
 | `--minimized` | Start hidden in tray |
 | `-h, --help` | Help |
 
+## Force stay awake
+
+| Platform | Behavior |
+|----------|----------|
+| Windows | Prevent sleep via execution state; temporarily set standby/hibernate to never; **monitor timeout unchanged**; restore on exit |
+| macOS | `caffeinate -i` (idle sleep only; display may sleep) |
+| Linux | `systemd-inhibit --what=sleep` (suspend blocked; screen blank allowed) |
+
+Exiting the app, canceling the schedule, or unchecking the option restores the previous policy. Exit while a schedule is active shows a confirmation dialog.
+
 ## Changelog
+
+### v2.2.0
+
+- Optional force stay awake after scheduling (display may still turn off)
+- Exit confirmation for active schedules; restore power policy on quit
 
 ### v2.1.0
 
