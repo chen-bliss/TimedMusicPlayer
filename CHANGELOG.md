@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.3.0] - 2026-08-02
+
+### Added
+- Bilingual UI language selector (`auto` / Chinese / English), persisted as `uiLanguage` in `config.json`
+
+### Fixed
+- Use CJK-capable UI fonts for Swing defaults and AWT tray menus to avoid tofu/square Chinese text
+- Center the main window after sizing and use a larger default layout to avoid clipping
+- Reworked playback controls into multi-row scrollable controls so all buttons fit at the default size
+
 ## [2.2.0] - 2026-08-02
 
 ### Added
