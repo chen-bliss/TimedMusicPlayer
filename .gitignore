@@ -1,7 +1,15 @@
-### IntelliJ IDEA ###
+### Build output ###
 out/
+dist/
+*.jar
+!lib/*.jar
+config.json
+
+### IntelliJ IDEA ###
 !**/src/main/**/out/
 !**/src/test/**/out/
+*.iml
+.idea/
 
 ### Eclipse ###
 .apt_generated
