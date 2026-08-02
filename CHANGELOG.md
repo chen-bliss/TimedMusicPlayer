@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.0] - 2026-08-02
+
+### Added
+- Cross-platform login autostart (Windows Startup folder, macOS LaunchAgent, Linux XDG autostart)
+- Missed daily schedule catch-up within 120 minutes after reboot
+- Branded multi-resolution app icons and tray / menu-bar icons
+- Tray stays resident when the window is closed; richer tray menu
+- `--autostart` / `--minimized` CLI flags
+- macOS `run-mac.command` helper
+- Config file resolved next to the JAR for reliable autostart
+
+### Fixed
+- Schedule restoration no longer depends on keeping the process alive across reboot (requires autostart enabled)
+
 ## [2.0.0] - 2026-08-02
 
 ### Fixed

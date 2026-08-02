@@ -1,6 +1,6 @@
 # Timed Music Player
 
-A Java Swing timed music player for local folders and audio streams. Schedule daily playback, shuffle tracks, control volume, and launch multiple instances from the command line.
+A Java Swing timed music player for local folders and streams, with daily scheduling, **login autostart after reboot**, and a **resident system tray / menu bar icon**. Runs on Windows, macOS, and Linux.
 
 [中文说明](README.md)
 
@@ -9,26 +9,18 @@ A Java Swing timed music player for local folders and audio streams. Schedule da
 - Local audio: MP3, WAV, AIFF/AIF, AU, MIDI
 - Stream URL playback with per-source duration
 - Daily schedule, optional weekdays-only mode
-- Shuffle, skip, pause/resume (PCM / Clip backend)
-- Volume slider (Java Sound Clip backend)
-- Fade-out on stop
-- Now-playing status and segment countdown
-- System tray: hide the window while a schedule keeps running
-- Config save/load (including schedule and volume)
-- CLI flags for scripting and automation
+- **Autostart on login** so schedules survive shutdown/reboot; missed alarms within 2 hours are caught up
+- **Tray / menu bar residency**: closing the window hides to tray (Windows notification area, macOS menu bar)
+- Shuffle, skip, pause/resume (PCM), volume, fade-out, countdown
+- Config save/load and CLI flags
 
 ## Requirements
 
 - JRE 11+
-- Windows / Linux / macOS
-- Bundled libraries in `lib/`:
-  - JLayer (`jl1.0.1.jar`) for MP3
-  - jaudiotagger for track length
-  - org.json for configuration
+- Windows / macOS / Linux (graphical desktop recommended for tray)
+- Bundled libs in `lib/`: JLayer, jaudiotagger, org.json
 
 ## Quick start
-
-### Build from source
 
 ```bash
 chmod +x build.sh
@@ -36,76 +28,58 @@ chmod +x build.sh
 java -jar dist/TimedMusicPlayer.jar
 ```
 
-Use `run.sh` (Linux/macOS) or `run.bat` (Windows) from the `dist/` folder after building.
+Helpers in `dist/`: `run.sh`, `run.bat`, `run-mac.command`.
 
-### GUI
+### macOS notes
 
-1. **Local music**: add folders; delete or rescan as needed.
-2. **Streams**: enter a URL and duration in seconds (`0` means default 60s).
-3. **Playback**:
-   - Set local total duration, shuffle, volume, fade-out, weekdays-only schedule
-   - Play / pause / next / stop
-   - Schedule and cancel schedule
-   - Save settings (also auto-saved on exit)
+1. Install a JRE 11+ (Temurin / Zulu, etc.)
+2. Unzip the release and double-click `run-mac.command`, or run `java -jar TimedMusicPlayer.jar`
+3. If Gatekeeper blocks the app, allow it under System Settings → Privacy & Security
+4. The tray icon appears in the **menu bar** (top of the screen)
+5. Autostart writes `~/Library/LaunchAgents/com.timedmusicplayer.app.plist`
 
-### Command line
+## Autostart & missed schedule catch-up
 
-```bash
-java -jar TimedMusicPlayer.jar [options]
-```
+| Platform | Mechanism |
+|----------|-----------|
+| Windows | Startup folder `TimedMusicPlayer.bat` |
+| macOS | LaunchAgent `com.timedmusicplayer.app` |
+| Linux | `~/.config/autostart/TimedMusicPlayer.desktop` |
+
+Build the jar first (`./build.sh`), then enable **Autostart** in the UI and set a schedule time.
+
+If the machine was off at the scheduled time and boots within **120 minutes** afterward (and weekday rules pass), playback starts once as a catch-up.
+
+## CLI
 
 | Option | Description |
 |--------|-------------|
-| `-f, --folder <path>` | Add a music folder |
-| `-s, --stream <url,duration>` | Add stream URL and duration (seconds) |
-| `-t, --time <HH:mm>` | Daily schedule (24-hour) |
-| `-d, --duration <seconds>` | Total local music duration |
-| `-v, --volume <0-100>` | Volume percent |
-| `--shuffle` | Enable shuffle |
-| `--weekdays` | Fire schedule on weekdays only |
-| `--play` | Start playback immediately |
-| `-h, --help` | Show help |
-
-Example:
-
-```bash
-java -jar TimedMusicPlayer.jar -f "/home/user/Music" -t "08:30" -d 3600 -v 70 --shuffle --weekdays
-```
-
-## Configuration
-
-`config.json` next to the working directory stores:
-
-- Music folders and stream list
-- Shuffle, duration, volume, fade-out, weekdays-only
-- Schedule time (restored on next launch)
-
-## Playback logic
-
-1. **Local**: play sequentially or shuffled until the configured total duration; truncate the last track and switch to streams when time is up.
-2. **Streams**: play after the local segment; duration `0` uses a 60-second timer.
-3. **Schedule**: triggers at the set time; with weekdays-only, weekends are skipped. Stop does not cancel the schedule—use Cancel Schedule. With a system tray, closing the window can hide to tray while the schedule continues.
-
-## Notes
-
-- MP3 uses JLayer; pause and volume are limited compared with PCM formats.
-- Streams must be directly reachable audio URLs.
-- Very large folders may scan slowly.
-- System tray requires a graphical desktop environment.
+| `-f, --folder <path>` | Add music folder |
+| `-s, --stream <url,duration>` | Add stream |
+| `-t, --time <HH:mm>` | Daily schedule |
+| `-d, --duration <seconds>` | Local total duration |
+| `-v, --volume <0-100>` | Volume |
+| `--shuffle` / `--weekdays` / `--play` | As named |
+| `--autostart` | Login mode: tray + catch-up |
+| `--minimized` | Start hidden in tray |
+| `-h, --help` | Help |
 
 ## Changelog
 
+### v2.1.0
+
+- Cross-platform login autostart
+- Missed-schedule catch-up after reboot
+- Branded window/tray icons and tray residency
+- macOS launcher script and docs
+
 ### v2.0.0
 
-- Code audit cleanup: remove unused `StreamAudioPlayer`, fix null `listFiles`, EDT-safe logging, schedule cancel button state, deprecated URL usage
-- Add volume, pause/resume, skip, countdown/status bar
-- Add fade-out, weekdays-only schedule, system tray, persisted schedule/volume
-- Add `build.sh` and bilingual READMEs
-- CLI: `--volume`, `--weekdays`, `--play`
+- Audit cleanup; volume, pause, skip, fade-out, weekdays schedule
 
 ### v1.0
 
-- Initial release: local/stream playback, scheduling, CLI, config file
+- Initial release
 
 ## License
 

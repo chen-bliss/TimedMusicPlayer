@@ -8,12 +8,13 @@ import java.awt.MenuItem;
 import java.awt.PopupMenu;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
-import java.awt.image.BufferedImage;
 import java.io.File;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -46,14 +47,16 @@ import org.json.JSONObject;
 
 /**
  * Timed Music Player — local folders + streams with daily scheduling.
- * Version 2.0.0
+ * Version 2.1.0
  */
 @SuppressWarnings("serial")
 public class MusicPlayer extends JFrame {
-    private static final long serialVersionUID = 2L;
-    public static final String APP_VERSION = "2.0.0";
+    private static final long serialVersionUID = 3L;
+    public static final String APP_VERSION = "2.1.0";
     private static final String CONFIG_FILE = "config.json";
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    /** After reboot, catch up a missed schedule within this window. */
+    private static final int MISSED_SCHEDULE_GRACE_MINUTES = 120;
 
     private final List<File> musicFiles = new ArrayList<>();
     private final List<File> musicFolders = new ArrayList<>();
@@ -68,6 +71,8 @@ public class MusicPlayer extends JFrame {
     private boolean isShuffle = false;
     private boolean fadeOutEnabled = true;
     private boolean weekdaysOnly = false;
+    private boolean autostartEnabled = false;
+    private boolean launchMinimized = false;
     private int totalMusicDuration = 60;
     private float volume = 0.8f;
     private String scheduleTime = "";
@@ -86,6 +91,7 @@ public class MusicPlayer extends JFrame {
     private JCheckBox shuffleCheckBox;
     private JCheckBox fadeOutCheckBox;
     private JCheckBox weekdaysOnlyCheckBox;
+    private JCheckBox autostartCheckBox;
     private JSlider volumeSlider;
     private JButton playButton;
     private JButton stopButton;
@@ -103,7 +109,8 @@ public class MusicPlayer extends JFrame {
         setTitle("Timed Music Player v" + APP_VERSION);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLocationRelativeTo(null);
-        setSize(720, 520);
+        setSize(760, 560);
+        setIconImages(IconAssets.getAppIcons());
         initUI();
         setupWindowCloseHandler();
         setupSystemTray();
@@ -228,6 +235,9 @@ public class MusicPlayer extends JFrame {
         shuffleCheckBox = new JCheckBox("随机播放");
         fadeOutCheckBox = new JCheckBox("淡出停止", true);
         weekdaysOnlyCheckBox = new JCheckBox("仅工作日定时");
+        autostartCheckBox = new JCheckBox(AutostartManager.describeSupport());
+        autostartCheckBox.setEnabled(AutostartManager.isSupported());
+        autostartCheckBox.setSelected(AutostartManager.isEnabled());
         playDurationField = new JTextField(String.valueOf(totalMusicDuration), 5);
         volumeSlider = new JSlider(0, 100, Math.round(volume * 100));
         volumeSlider.setMajorTickSpacing(25);
@@ -243,6 +253,7 @@ public class MusicPlayer extends JFrame {
         controlButtonPanel.add(shuffleCheckBox);
         controlButtonPanel.add(fadeOutCheckBox);
         controlButtonPanel.add(weekdaysOnlyCheckBox);
+        controlButtonPanel.add(autostartCheckBox);
         controlButtonPanel.add(new JLabel("本地音乐总时长(秒):"));
         controlButtonPanel.add(playDurationField);
         controlButtonPanel.add(new JLabel("音量:"));
@@ -268,6 +279,7 @@ public class MusicPlayer extends JFrame {
         saveConfigButton.addActionListener(e -> saveConfig());
         scheduleButton.addActionListener(e -> promptAndSchedule());
         cancelScheduleButton.addActionListener(e -> cancelSchedule(true));
+        autostartCheckBox.addActionListener(e -> applyAutostartPreference(autostartCheckBox.isSelected(), true));
         volumeSlider.addChangeListener(e -> {
             volume = volumeSlider.getValue() / 100f;
             if (currentPlayer != null) {
@@ -286,67 +298,76 @@ public class MusicPlayer extends JFrame {
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
             public void windowClosing(java.awt.event.WindowEvent e) {
-                if (SystemTray.isSupported() && trayIcon != null && scheduleActive) {
+                // Keep resident in tray whenever available (Windows taskbar corner / macOS menu bar)
+                if (SystemTray.isSupported() && trayIcon != null) {
                     setVisible(false);
-                    consoleLog("窗口已隐藏到系统托盘，定时任务继续运行");
+                    consoleLog("窗口已隐藏，程序常驻托盘。可从托盘图标打开或退出。");
+                    notifyTray("Timed Music Player 仍在后台运行");
                     return;
                 }
-                saveConfigQuietly();
-                stopPlayback();
-                removeTray();
-                dispose();
-                System.exit(0);
+                exitApplication();
             }
         });
     }
 
+    private void exitApplication() {
+        saveConfigQuietly();
+        stopPlayback();
+        cancelSchedule(false);
+        removeTray();
+        dispose();
+        System.exit(0);
+    }
+
     private void setupSystemTray() {
         if (!SystemTray.isSupported()) {
+            consoleLog("当前环境不支持系统托盘（无图形桌面或策略限制）");
             return;
         }
         try {
             SystemTray tray = SystemTray.getSystemTray();
-            Image image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
-            java.awt.Graphics2D g = ((BufferedImage) image).createGraphics();
-            g.setColor(new java.awt.Color(40, 120, 200));
-            g.fillOval(1, 1, 14, 14);
-            g.dispose();
+            Image image = IconAssets.getTrayIconImage();
 
             PopupMenu popup = new PopupMenu();
             MenuItem showItem = new MenuItem("显示窗口");
+            MenuItem hideItem = new MenuItem("隐藏到托盘");
             MenuItem playItem = new MenuItem("开始播放");
+            MenuItem pauseItem = new MenuItem("暂停/继续");
+            MenuItem nextItem = new MenuItem("下一首");
             MenuItem stopItem = new MenuItem("停止播放");
             MenuItem exitItem = new MenuItem("退出");
-            showItem.addActionListener(e -> SwingUtilities.invokeLater(() -> {
-                setVisible(true);
-                setExtendedState(JFrame.NORMAL);
-                toFront();
-            }));
+            showItem.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
+            hideItem.addActionListener(e -> SwingUtilities.invokeLater(() -> setVisible(false)));
             playItem.addActionListener(e -> SwingUtilities.invokeLater(this::startPlayback));
+            pauseItem.addActionListener(e -> SwingUtilities.invokeLater(this::togglePause));
+            nextItem.addActionListener(e -> SwingUtilities.invokeLater(this::skipToNext));
             stopItem.addActionListener(e -> SwingUtilities.invokeLater(this::stopPlayback));
-            exitItem.addActionListener(e -> SwingUtilities.invokeLater(() -> {
-                saveConfigQuietly();
-                stopPlayback();
-                removeTray();
-                dispose();
-                System.exit(0);
-            }));
+            exitItem.addActionListener(e -> SwingUtilities.invokeLater(this::exitApplication));
             popup.add(showItem);
+            popup.add(hideItem);
+            popup.addSeparator();
             popup.add(playItem);
+            popup.add(pauseItem);
+            popup.add(nextItem);
             popup.add(stopItem);
             popup.addSeparator();
             popup.add(exitItem);
 
-            trayIcon = new TrayIcon(image, "Timed Music Player", popup);
+            trayIcon = new TrayIcon(image, "Timed Music Player v" + APP_VERSION, popup);
             trayIcon.setImageAutoSize(true);
-            trayIcon.addActionListener(e -> SwingUtilities.invokeLater(() -> {
-                setVisible(true);
-                toFront();
-            }));
+            trayIcon.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
             tray.add(trayIcon);
+            consoleLog("系统托盘图标已就绪（" + AppPaths.getOsFamily() + "）");
         } catch (AWTException ex) {
             consoleLog("系统托盘初始化失败: " + ex.getMessage());
         }
+    }
+
+    private void showMainWindow() {
+        setVisible(true);
+        setExtendedState(JFrame.NORMAL);
+        toFront();
+        requestFocus();
     }
 
     private void removeTray() {
@@ -448,6 +469,10 @@ public class MusicPlayer extends JFrame {
         schedulerTimer.start();
         consoleLog("定时播放设置成功，将在 " + scheduledTime.getTime() + " 首次触发。");
         updateStatus("定时: " + scheduleTime);
+        if (autostartCheckBox != null && autostartCheckBox.isSelected() && !AutostartManager.isEnabled()) {
+            applyAutostartPreference(true, false);
+        }
+        saveConfigQuietly();
     }
 
     private boolean shouldRunScheduledPlayback() {
@@ -472,8 +497,10 @@ public class MusicPlayer extends JFrame {
         playButton.setEnabled(true);
         stopButton.setEnabled(true);
         if (log && wasActive) {
+            scheduleTime = "";
             consoleLog("定时播放已取消，手动播放控制已恢复");
             updateStatus("就绪");
+            saveConfigQuietly();
         }
     }
 
@@ -846,17 +873,32 @@ public class MusicPlayer extends JFrame {
             root.put("fadeOut", fadeOutEnabled);
             root.put("weekdaysOnly", weekdaysOnly);
             root.put("scheduleTime", scheduleTime);
+            root.put("autostart", autostartCheckBox != null && autostartCheckBox.isSelected());
             root.put("version", APP_VERSION);
-            Files.write(new File(CONFIG_FILE).toPath(), root.toString(2).getBytes(StandardCharsets.UTF_8));
-            consoleLog("保存设置成功。");
+            // Prefer jar directory so reboot autostart finds the same config
+            File configTarget = resolveConfigFile();
+            Files.write(configTarget.toPath(), root.toString(2).getBytes(StandardCharsets.UTF_8));
+            consoleLog("保存设置成功: " + configTarget.getAbsolutePath());
         } catch (Exception e) {
             consoleLog("保存设置失败: " + e.getMessage());
         }
     }
 
+    private File resolveConfigFile() {
+        File jar = AppPaths.getJarFile();
+        if (jar != null && jar.getParentFile() != null) {
+            return new File(jar.getParentFile(), CONFIG_FILE);
+        }
+        return new File(CONFIG_FILE);
+    }
+
     private void loadConfig() {
-        File configFile = new File(CONFIG_FILE);
+        File configFile = resolveConfigFile();
         if (!configFile.exists()) {
+            configFile = new File(CONFIG_FILE);
+        }
+        if (!configFile.exists()) {
+            autostartCheckBox.setSelected(AutostartManager.isEnabled());
             return;
         }
         try {
@@ -896,21 +938,104 @@ public class MusicPlayer extends JFrame {
             fadeOutEnabled = root.optBoolean("fadeOut", true);
             weekdaysOnly = root.optBoolean("weekdaysOnly", false);
             scheduleTime = root.optString("scheduleTime", "");
+            autostartEnabled = root.optBoolean("autostart", AutostartManager.isEnabled());
 
             shuffleCheckBox.setSelected(isShuffle);
             fadeOutCheckBox.setSelected(fadeOutEnabled);
             weekdaysOnlyCheckBox.setSelected(weekdaysOnly);
             playDurationField.setText(String.valueOf(totalMusicDuration));
             volumeSlider.setValue(Math.round(volume * 100));
+            autostartCheckBox.setSelected(autostartEnabled || AutostartManager.isEnabled());
 
-            if (!scheduleTime.isEmpty() && scheduleTime.matches("\\d{2}:\\d{2}")) {
-                String[] parts = scheduleTime.split(":");
-                scheduleDailyPlayback(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-                consoleLog("已根据配置恢复定时: " + scheduleTime);
-            }
-            consoleLog("加载设置成功。");
+            consoleLog("加载设置成功: " + configFile.getAbsolutePath());
         } catch (Exception e) {
             consoleLog("加载设置失败: " + e.getMessage());
+        }
+    }
+
+    private void restoreScheduleFromConfig() {
+        if (scheduleTime == null || scheduleTime.isEmpty() || !scheduleTime.matches("\\d{2}:\\d{2}")) {
+            return;
+        }
+        String[] parts = scheduleTime.split(":");
+        scheduleDailyPlayback(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        consoleLog("已根据配置恢复定时: " + scheduleTime);
+    }
+
+    private void applyAutostartPreference(boolean enabled, boolean interactive) {
+        try {
+            AutostartManager.setEnabled(enabled);
+            autostartEnabled = enabled;
+            if (interactive) {
+                if (enabled) {
+                    consoleLog("已启用开机自启（" + AppPaths.getOsFamily() + "）。请同时设置定时播放时间。");
+                    if (scheduleTime == null || scheduleTime.isEmpty()) {
+                        JOptionPane.showMessageDialog(this,
+                                "开机自启已开启。\n请再设置“定时播放”时间，关机重启后才会到点自动播放。\n"
+                                        + "若开机时已过设定时间但在 2 小时内，也会自动补播一次。",
+                                "开机自启",
+                                JOptionPane.INFORMATION_MESSAGE);
+                    }
+                } else {
+                    consoleLog("已关闭开机自启");
+                }
+            }
+            saveConfigQuietly();
+        } catch (Exception ex) {
+            autostartCheckBox.setSelected(AutostartManager.isEnabled());
+            consoleLog("设置开机自启失败: " + ex.getMessage());
+            if (interactive) {
+                JOptionPane.showMessageDialog(this,
+                        "设置开机自启失败:\n" + ex.getMessage(),
+                        "开机自启",
+                        JOptionPane.ERROR_MESSAGE);
+            }
+        }
+    }
+
+    /**
+     * Called when launched via OS login item with {@code --autostart}.
+     * Hides to tray and catches up a missed daily schedule after reboot.
+     */
+    private void applyAutostartLaunchMode() {
+        launchMinimized = true;
+        if (SystemTray.isSupported() && trayIcon != null) {
+            setVisible(false);
+            consoleLog("开机自启：已最小化到托盘");
+            notifyTray("开机自启完成，定时任务已就绪");
+        } else {
+            setVisible(true);
+            consoleLog("开机自启：当前无托盘，保持窗口显示");
+        }
+        restoreScheduleFromConfig();
+        maybeCatchUpMissedSchedule();
+    }
+
+    private void maybeCatchUpMissedSchedule() {
+        if (scheduleTime == null || !scheduleTime.matches("\\d{2}:\\d{2}")) {
+            return;
+        }
+        if (!shouldRunScheduledPlayback()) {
+            consoleLog("开机补播：今日非工作日，跳过");
+            return;
+        }
+        try {
+            LocalTime scheduled = LocalTime.parse(scheduleTime, TIME_FMT);
+            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime todayAt = now.toLocalDate().atTime(scheduled);
+            if (now.isBefore(todayAt)) {
+                return; // still upcoming today
+            }
+            long minutesLate = Duration.between(todayAt, now).toMinutes();
+            if (minutesLate <= MISSED_SCHEDULE_GRACE_MINUTES) {
+                consoleLog("检测到关机错过定时（迟到 " + minutesLate + " 分钟），正在补播…");
+                notifyTray("正在补播错过的定时音乐");
+                startPlayback();
+            } else {
+                consoleLog("已超过补播宽限（" + MISSED_SCHEDULE_GRACE_MINUTES + " 分钟），等待明日定时");
+            }
+        } catch (Exception e) {
+            consoleLog("补播检查失败: " + e.getMessage());
         }
     }
 
@@ -1033,6 +1158,13 @@ public class MusicPlayer extends JFrame {
                 case "--play":
                     SwingUtilities.invokeLater(this::startPlayback);
                     break;
+                case "--autostart":
+                    // Handled in main(); ignore here
+                    break;
+                case "--minimized":
+                    launchMinimized = true;
+                    setVisible(false);
+                    break;
                 case "-h":
                 case "--help":
                     printHelp();
@@ -1043,6 +1175,15 @@ public class MusicPlayer extends JFrame {
                     break;
             }
         }
+    }
+
+    private static boolean hasFlag(String[] args, String flag) {
+        for (String arg : args) {
+            if (flag.equals(arg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void printHelp() {
@@ -1058,8 +1199,11 @@ public class MusicPlayer extends JFrame {
         System.out.println("  --shuffle                     启用随机播放");
         System.out.println("  --weekdays                    定时仅在工作日触发");
         System.out.println("  --play                        启动后立即播放");
+        System.out.println("  --autostart                   开机自启模式（托盘常驻并补播错过的定时）");
+        System.out.println("  --minimized                   启动后隐藏到托盘");
         System.out.println("  -h, --help                    显示帮助");
         System.out.println();
+        System.out.println("平台: Windows / macOS / Linux（JRE 11+）");
         System.out.println("示例:");
         System.out.println("  java -jar TimedMusicPlayer.jar -f \"/Music\" -t \"08:30\" -d 3600 -v 70 --shuffle");
     }
@@ -1069,16 +1213,32 @@ public class MusicPlayer extends JFrame {
             printHelp();
             return;
         }
+        final boolean autostartLaunch = hasFlag(args, "--autostart");
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         } catch (Exception ignored) {
         }
+        // Prefer working directory next to the jar for config.json
+        try {
+            File jar = AppPaths.getJarFile();
+            if (jar != null && jar.getParentFile() != null) {
+                System.setProperty("user.dir", jar.getParentFile().getAbsolutePath());
+            }
+        } catch (Exception ignored) {
+        }
         EventQueue.invokeLater(() -> {
             MusicPlayer player = new MusicPlayer();
-            player.setVisible(true);
             player.loadConfig();
             if (args.length > 0) {
                 player.processCommandLineArgs(args);
+            }
+            if (autostartLaunch) {
+                player.applyAutostartLaunchMode();
+            } else {
+                if (!player.launchMinimized) {
+                    player.setVisible(true);
+                }
+                player.restoreScheduleFromConfig();
             }
         });
     }
