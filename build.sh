@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 OUT="$ROOT/out"
 DIST="$ROOT/dist"
 JAR_NAME="TimedMusicPlayer.jar"
-VERSION="${VERSION:-2.1.0}"
+VERSION="${VERSION:-2.2.0}"
 
 rm -rf "$OUT" "$DIST"
 mkdir -p "$OUT" "$DIST/lib" "$DIST/icons"

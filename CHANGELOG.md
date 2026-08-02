@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.0] - 2026-08-02
+
+### Added
+- After setting a schedule, prompt to enable **force stay awake** (prevent auto sleep/hibernate)
+- Screen/display may still turn off normally while stay-awake is active
+- Exit confirmation when a schedule is still active
+- On exit (or cancel schedule / uncheck), restore previous power policy
+  - Windows: `SetThreadExecutionState` + restore `powercfg` standby/hibernate timeouts
+  - macOS: `caffeinate -i`
+  - Linux: `systemd-inhibit --what=sleep`
+- Persist `preventSleep` in `config.json` and restore on autostart
+
 ## [2.1.0] - 2026-08-02
 
 ### Added
