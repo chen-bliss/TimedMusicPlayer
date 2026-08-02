@@ -1,11 +1,17 @@
 import java.awt.AWTException;
 import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Dimension;
 import java.awt.EventQueue;
 import java.awt.FlowLayout;
-import java.awt.Font;
+import java.awt.GraphicsEnvironment;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
 import java.awt.Image;
+import java.awt.Insets;
 import java.awt.MenuItem;
 import java.awt.PopupMenu;
+import java.awt.Rectangle;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
 import java.io.File;
@@ -25,6 +31,7 @@ import java.util.List;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -47,14 +54,15 @@ import org.json.JSONObject;
 
 /**
  * Timed Music Player — local folders + streams with daily scheduling.
- * Version 2.2.0
+ * Version 2.3.0
  */
 @SuppressWarnings("serial")
 public class MusicPlayer extends JFrame {
-    private static final long serialVersionUID = 4L;
-    public static final String APP_VERSION = "2.2.0";
+    private static final long serialVersionUID = 5L;
+    public static final String APP_VERSION = "2.3.0";
     private static final String CONFIG_FILE = "config.json";
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    private static final String[] LANGUAGE_PREFS = {I18n.AUTO, I18n.ZH, I18n.EN};
     /** After reboot, catch up a missed schedule within this window. */
     private static final int MISSED_SCHEDULE_GRACE_MINUTES = 120;
 
@@ -67,6 +75,21 @@ public class MusicPlayer extends JFrame {
     private JTextArea consoleText;
     private JLabel statusLabel;
     private JLabel countdownLabel;
+    private JTabbedPane tabbedPane;
+    private JButton addFolderButton;
+    private JButton deleteFolderButton;
+    private JButton rescanButton;
+    private JButton addStreamButton;
+    private JButton deleteStreamButton;
+    private JButton saveConfigButton;
+    private JButton scheduleButton;
+    private JButton cancelScheduleButton;
+    private JLabel streamUrlLabel;
+    private JLabel streamDurationLabel;
+    private JLabel totalDurationLabel;
+    private JLabel volumeLabel;
+    private JLabel languageLabel;
+    private JComboBox<String> languageCombo;
 
     private boolean isShuffle = false;
     private boolean fadeOutEnabled = true;
@@ -107,28 +130,48 @@ public class MusicPlayer extends JFrame {
     private boolean scheduleActive;
     private String nowPlaying = "";
     private TrayIcon trayIcon;
+    private PopupMenu trayPopup;
+    private MenuItem trayShowItem;
+    private MenuItem trayHideItem;
+    private MenuItem trayPlayItem;
+    private MenuItem trayPauseItem;
+    private MenuItem trayNextItem;
+    private MenuItem trayStopItem;
+    private MenuItem trayExitItem;
+    private String statusKey = "status.ready";
+    private Object[] statusArgs = new Object[0];
+    private boolean updatingLanguageCombo;
 
     public MusicPlayer() {
-        setTitle("Timed Music Player v" + APP_VERSION);
+        setTitle(I18n.t("app.title") + " v" + APP_VERSION);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setLocationRelativeTo(null);
-        setSize(760, 560);
         setIconImages(IconAssets.getAppIcons());
         initUI();
+        setMinimumSize(new Dimension(920, 660));
+        setSize(960, 700);
+        centerInMaximumWindowBounds();
         setupWindowCloseHandler();
         setupSystemTray();
+        applyLanguage();
         Runtime.getRuntime().addShutdownHook(new Thread(SystemKeepAwake::disableQuietly, "restore-power"));
     }
 
+    private void centerInMaximumWindowBounds() {
+        Rectangle bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        int x = bounds.x + Math.max(0, (bounds.width - getWidth()) / 2);
+        int y = bounds.y + Math.max(0, (bounds.height - getHeight()) / 2);
+        setLocation(x, y);
+    }
+
     private void initUI() {
-        JTabbedPane tabbedPane = new JTabbedPane();
+        tabbedPane = new JTabbedPane();
 
         // ---- Local music ----
         JPanel musicPanel = new JPanel(new BorderLayout(6, 6));
         JPanel topPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        JButton addFolderButton = new JButton("添加音乐文件夹");
-        JButton deleteFolderButton = new JButton("删除选中文件夹");
-        JButton rescanButton = new JButton("重新扫描");
+        addFolderButton = new JButton();
+        deleteFolderButton = new JButton();
+        rescanButton = new JButton();
         topPanel.add(addFolderButton);
         topPanel.add(deleteFolderButton);
         topPanel.add(rescanButton);
@@ -179,16 +222,18 @@ public class MusicPlayer extends JFrame {
         JPanel addStreamPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
         streamUrlField = new JTextField(22);
         streamDurationField = new JTextField("0", 5);
-        JButton addStreamButton = new JButton("添加流媒体");
-        addStreamPanel.add(new JLabel("地址:"));
+        addStreamButton = new JButton();
+        streamUrlLabel = new JLabel();
+        streamDurationLabel = new JLabel();
+        addStreamPanel.add(streamUrlLabel);
         addStreamPanel.add(streamUrlField);
-        addStreamPanel.add(new JLabel("时长(秒，0=默认60):"));
+        addStreamPanel.add(streamDurationLabel);
         addStreamPanel.add(streamDurationField);
         addStreamPanel.add(addStreamButton);
 
         streamListModel = new DefaultListModel<>();
         JList<String> streamList = new JList<>(streamListModel);
-        JButton deleteStreamButton = new JButton("删除选中流媒体");
+        deleteStreamButton = new JButton();
         JPanel streamListPanel = new JPanel(new BorderLayout());
         streamListPanel.add(new JScrollPane(streamList), BorderLayout.CENTER);
         streamListPanel.add(deleteStreamButton, BorderLayout.SOUTH);
@@ -201,7 +246,7 @@ public class MusicPlayer extends JFrame {
             try {
                 duration = Integer.parseInt(streamDurationField.getText().trim());
             } catch (NumberFormatException ex) {
-                JOptionPane.showMessageDialog(this, "请输入正确的播放时长");
+                JOptionPane.showMessageDialog(this, I18n.t("dlg.invalidDuration"));
                 return;
             }
             if (!url.isEmpty()) {
@@ -224,56 +269,55 @@ public class MusicPlayer extends JFrame {
         JPanel controlPanel = new JPanel(new BorderLayout(6, 6));
         consoleText = new JTextArea(10, 48);
         consoleText.setEditable(false);
-        consoleText.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        consoleText.setFont(UiFonts.mono());
         JScrollPane scrollPane = new JScrollPane(consoleText);
         scrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_ALWAYS);
 
-        JPanel controlButtonPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        playButton = new JButton("开始播放");
-        stopButton = new JButton("停止播放");
-        pauseButton = new JButton("暂停");
-        skipButton = new JButton("下一首");
-        JButton saveConfigButton = new JButton("保存设置");
-        JButton scheduleButton = new JButton("定时播放");
-        JButton cancelScheduleButton = new JButton("取消定时");
-        shuffleCheckBox = new JCheckBox("随机播放");
-        fadeOutCheckBox = new JCheckBox("淡出停止", true);
-        weekdaysOnlyCheckBox = new JCheckBox("仅工作日定时");
-        autostartCheckBox = new JCheckBox(AutostartManager.describeSupport());
+        JPanel controlButtonPanel = new JPanel(new GridBagLayout());
+        playButton = new JButton();
+        stopButton = new JButton();
+        pauseButton = new JButton();
+        skipButton = new JButton();
+        saveConfigButton = new JButton();
+        scheduleButton = new JButton();
+        cancelScheduleButton = new JButton();
+        shuffleCheckBox = new JCheckBox();
+        fadeOutCheckBox = new JCheckBox();
+        fadeOutCheckBox.setSelected(true);
+        weekdaysOnlyCheckBox = new JCheckBox();
+        autostartCheckBox = new JCheckBox();
         autostartCheckBox.setEnabled(AutostartManager.isSupported());
         autostartCheckBox.setSelected(AutostartManager.isEnabled());
-        preventSleepCheckBox = new JCheckBox("强制不关机（可熄屏）");
-        preventSleepCheckBox.setToolTipText("阻止自动睡眠/休眠，屏幕仍可关闭；退出应用后恢复原电源选项");
+        preventSleepCheckBox = new JCheckBox();
         playDurationField = new JTextField(String.valueOf(totalMusicDuration), 5);
         volumeSlider = new JSlider(0, 100, Math.round(volume * 100));
         volumeSlider.setMajorTickSpacing(25);
         volumeSlider.setPaintTicks(true);
+        volumeSlider.setPreferredSize(new Dimension(160, volumeSlider.getPreferredSize().height));
+        totalDurationLabel = new JLabel();
+        volumeLabel = new JLabel();
+        languageLabel = new JLabel();
+        languageCombo = new JComboBox<>();
 
-        controlButtonPanel.add(playButton);
-        controlButtonPanel.add(pauseButton);
-        controlButtonPanel.add(skipButton);
-        controlButtonPanel.add(stopButton);
-        controlButtonPanel.add(saveConfigButton);
-        controlButtonPanel.add(scheduleButton);
-        controlButtonPanel.add(cancelScheduleButton);
-        controlButtonPanel.add(shuffleCheckBox);
-        controlButtonPanel.add(fadeOutCheckBox);
-        controlButtonPanel.add(weekdaysOnlyCheckBox);
-        controlButtonPanel.add(autostartCheckBox);
-        controlButtonPanel.add(preventSleepCheckBox);
-        controlButtonPanel.add(new JLabel("本地音乐总时长(秒):"));
-        controlButtonPanel.add(playDurationField);
-        controlButtonPanel.add(new JLabel("音量:"));
-        controlButtonPanel.add(volumeSlider);
+        addControlRow(controlButtonPanel, 0, playButton, pauseButton, skipButton, stopButton);
+        addControlRow(controlButtonPanel, 1, saveConfigButton, scheduleButton, cancelScheduleButton);
+        addControlRow(controlButtonPanel, 2, shuffleCheckBox, fadeOutCheckBox,
+                weekdaysOnlyCheckBox, autostartCheckBox, preventSleepCheckBox);
+        addControlRow(controlButtonPanel, 3, totalDurationLabel, playDurationField,
+                volumeLabel, volumeSlider, languageLabel, languageCombo);
 
         JPanel statusPanel = new JPanel(new BorderLayout());
-        statusLabel = new JLabel("就绪");
-        countdownLabel = new JLabel("倒计时: --");
+        statusLabel = new JLabel();
+        countdownLabel = new JLabel();
         statusPanel.add(statusLabel, BorderLayout.WEST);
         statusPanel.add(countdownLabel, BorderLayout.EAST);
 
         JPanel south = new JPanel(new BorderLayout());
-        south.add(controlButtonPanel, BorderLayout.CENTER);
+        JScrollPane controlsScrollPane = new JScrollPane(controlButtonPanel);
+        controlsScrollPane.setBorder(null);
+        controlsScrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
+        controlsScrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        south.add(controlsScrollPane, BorderLayout.CENTER);
         south.add(statusPanel, BorderLayout.SOUTH);
 
         controlPanel.add(scrollPane, BorderLayout.CENTER);
@@ -292,8 +336,8 @@ public class MusicPlayer extends JFrame {
                 if (!scheduleActive && (scheduleTime == null || scheduleTime.isEmpty())) {
                     preventSleepCheckBox.setSelected(false);
                     JOptionPane.showMessageDialog(this,
-                            "请先设置定时播放，再启用强制不关机。",
-                            "强制不关机",
+                            I18n.t("dlg.preventSleep.needSchedule"),
+                            I18n.t("dlg.preventSleep.title"),
                             JOptionPane.INFORMATION_MESSAGE);
                     return;
                 }
@@ -308,11 +352,182 @@ public class MusicPlayer extends JFrame {
                 currentPlayer.setVolume(volume);
             }
         });
+        languageCombo.addActionListener(e -> {
+            if (updatingLanguageCombo || languageCombo.getSelectedIndex() < 0) {
+                return;
+            }
+            I18n.setPreference(LANGUAGE_PREFS[languageCombo.getSelectedIndex()]);
+            applyLanguage();
+            consoleLog(I18n.t("log.langChanged", I18n.preferenceLabel(I18n.getPreference())));
+            saveConfigQuietly();
+        });
 
-        tabbedPane.addTab("本地音乐", musicPanel);
-        tabbedPane.addTab("流媒体", streamPanel);
-        tabbedPane.addTab("播放控制", controlPanel);
+        tabbedPane.addTab("", musicPanel);
+        tabbedPane.addTab("", streamPanel);
+        tabbedPane.addTab("", controlPanel);
         add(tabbedPane);
+    }
+
+    private void addControlRow(JPanel panel, int row, Component... components) {
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.gridx = 0;
+        gbc.gridy = row;
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.insets = new Insets(3, 4, 3, 4);
+        for (Component component : components) {
+            if (component == volumeSlider) {
+                gbc.fill = GridBagConstraints.HORIZONTAL;
+                gbc.weightx = 0.35;
+            } else {
+                gbc.fill = GridBagConstraints.NONE;
+                gbc.weightx = 0;
+            }
+            panel.add(component, gbc);
+            gbc.gridx++;
+        }
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1;
+        panel.add(javax.swing.Box.createHorizontalGlue(), gbc);
+    }
+
+    private void applyLanguage() {
+        setTitle(I18n.t("app.title") + " v" + APP_VERSION);
+        if (tabbedPane != null) {
+            tabbedPane.setTitleAt(0, I18n.t("tab.local"));
+            tabbedPane.setTitleAt(1, I18n.t("tab.stream"));
+            tabbedPane.setTitleAt(2, I18n.t("tab.control"));
+        }
+        setButtonText(addFolderButton, "btn.addFolder");
+        setButtonText(deleteFolderButton, "btn.deleteFolder");
+        setButtonText(rescanButton, "btn.rescan");
+        setButtonText(addStreamButton, "btn.addStream");
+        setButtonText(deleteStreamButton, "btn.deleteStream");
+        setButtonText(playButton, "btn.play");
+        if (isCurrentPaused()) {
+            setButtonText(pauseButton, "btn.resume");
+        } else {
+            setButtonText(pauseButton, "btn.pause");
+        }
+        setButtonText(skipButton, "btn.next");
+        setButtonText(stopButton, "btn.stop");
+        setButtonText(saveConfigButton, "btn.save");
+        setButtonText(scheduleButton, "btn.schedule");
+        setButtonText(cancelScheduleButton, "btn.cancelSchedule");
+        setLabelText(streamUrlLabel, "label.url");
+        setLabelText(streamDurationLabel, "label.streamDuration");
+        setLabelText(totalDurationLabel, "label.totalDuration");
+        setLabelText(volumeLabel, "label.volume");
+        setLabelText(languageLabel, "lang.label");
+        if (shuffleCheckBox != null) {
+            shuffleCheckBox.setText(I18n.t("chk.shuffle"));
+        }
+        if (fadeOutCheckBox != null) {
+            fadeOutCheckBox.setText(I18n.t("chk.fadeOut"));
+        }
+        if (weekdaysOnlyCheckBox != null) {
+            weekdaysOnlyCheckBox.setText(I18n.t("chk.weekdays"));
+        }
+        if (autostartCheckBox != null) {
+            autostartCheckBox.setText(AutostartManager.isSupported()
+                    ? I18n.t("chk.autostart", AppPaths.getOsFamily())
+                    : I18n.t("chk.autostartUnsupported"));
+        }
+        if (preventSleepCheckBox != null) {
+            preventSleepCheckBox.setText(I18n.t("chk.preventSleep"));
+            preventSleepCheckBox.setToolTipText(I18n.t("tip.preventSleep"));
+        }
+        refreshLanguageCombo();
+        refreshStreamListModel();
+        applyTrayLanguage();
+        updateStatusFromKey();
+        updateCountdown();
+    }
+
+    private void setButtonText(JButton button, String key) {
+        if (button != null) {
+            button.setText(I18n.t(key));
+        }
+    }
+
+    private void setLabelText(JLabel label, String key) {
+        if (label != null) {
+            label.setText(I18n.t(key));
+        }
+    }
+
+    private boolean isCurrentPaused() {
+        AudioPlayer player = currentPlayer;
+        return player != null && player.supportsPause() && player.isPaused();
+    }
+
+    private void refreshLanguageCombo() {
+        if (languageCombo == null) {
+            return;
+        }
+        updatingLanguageCombo = true;
+        try {
+            languageCombo.removeAllItems();
+            for (String pref : LANGUAGE_PREFS) {
+                languageCombo.addItem(I18n.preferenceLabel(pref));
+            }
+            languageCombo.setSelectedIndex(languagePreferenceIndex(I18n.getPreference()));
+        } finally {
+            updatingLanguageCombo = false;
+        }
+    }
+
+    private int languagePreferenceIndex(String preference) {
+        for (int i = 0; i < LANGUAGE_PREFS.length; i++) {
+            if (LANGUAGE_PREFS[i].equals(preference)) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void refreshStreamListModel() {
+        if (streamListModel == null) {
+            return;
+        }
+        streamListModel.clear();
+        for (StreamConfig config : streamConfigs) {
+            streamListModel.addElement(formatStreamItem(config));
+        }
+    }
+
+    private String formatStreamItem(StreamConfig config) {
+        int duration = config.getPlayDuration();
+        String durationText = duration == 0
+                ? I18n.t("stream.defaultDuration")
+                : I18n.t("stream.seconds", duration);
+        return I18n.t("stream.item", config.getUrl(), durationText);
+    }
+
+    private void applyTrayLanguage() {
+        if (trayShowItem != null) {
+            trayShowItem.setLabel(I18n.t("tray.show"));
+        }
+        if (trayHideItem != null) {
+            trayHideItem.setLabel(I18n.t("tray.hide"));
+        }
+        if (trayPlayItem != null) {
+            trayPlayItem.setLabel(I18n.t("tray.play"));
+        }
+        if (trayPauseItem != null) {
+            trayPauseItem.setLabel(I18n.t("tray.pause"));
+        }
+        if (trayNextItem != null) {
+            trayNextItem.setLabel(I18n.t("tray.next"));
+        }
+        if (trayStopItem != null) {
+            trayStopItem.setLabel(I18n.t("tray.stop"));
+        }
+        if (trayExitItem != null) {
+            trayExitItem.setLabel(I18n.t("tray.exit"));
+        }
+        if (trayIcon != null) {
+            trayIcon.setToolTip(I18n.t("tray.tooltip", APP_VERSION));
+        }
     }
 
     private void setupWindowCloseHandler() {
@@ -323,8 +538,8 @@ public class MusicPlayer extends JFrame {
                 // Keep resident in tray whenever available (Windows taskbar corner / macOS menu bar)
                 if (SystemTray.isSupported() && trayIcon != null) {
                     setVisible(false);
-                    consoleLog("窗口已隐藏，程序常驻托盘。可从托盘图标打开或退出。");
-                    notifyTray("Timed Music Player 仍在后台运行");
+                    consoleLog(I18n.t("log.hiddenToTray"));
+                    notifyTray(I18n.t("tray.running"));
                     return;
                 }
                 exitApplication();
@@ -335,16 +550,16 @@ public class MusicPlayer extends JFrame {
     private void exitApplication() {
         if (scheduleActive || (scheduleTime != null && !scheduleTime.isEmpty())) {
             showMainWindow();
-            String timeInfo = (scheduleTime == null || scheduleTime.isEmpty()) ? "（已配置定时）" : scheduleTime;
+            String timeInfo = (scheduleTime == null || scheduleTime.isEmpty())
+                    ? I18n.t("dlg.exit.scheduledPlaceholder")
+                    : scheduleTime;
             String keepAwakeInfo = SystemKeepAwake.isActive()
-                    ? "\n当前已启用「强制不关机」，退出后将恢复您原来的电源选项（屏幕关闭设置不受影响）。"
+                    ? I18n.t("dlg.exit.keepAwakeNote")
                     : "";
             int choice = JOptionPane.showConfirmDialog(
                     this,
-                    "当前仍有定时播放任务：" + timeInfo + "。\n"
-                            + "退出后，本次运行中的定时器将停止；若已开启开机自启，下次登录仍可恢复定时。"
-                            + keepAwakeInfo + "\n\n确定要退出 Timed Music Player 吗？",
-                    "定时播放仍在生效",
+                    I18n.t("dlg.exit.body", timeInfo, keepAwakeInfo),
+                    I18n.t("dlg.exit.title"),
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE);
             if (choice != JOptionPane.YES_OPTION) {
@@ -367,46 +582,54 @@ public class MusicPlayer extends JFrame {
 
     private void setupSystemTray() {
         if (!SystemTray.isSupported()) {
-            consoleLog("当前环境不支持系统托盘（无图形桌面或策略限制）");
+            consoleLog(I18n.t("log.trayUnsupported"));
             return;
         }
         try {
             SystemTray tray = SystemTray.getSystemTray();
             Image image = IconAssets.getTrayIconImage();
 
-            PopupMenu popup = new PopupMenu();
-            MenuItem showItem = new MenuItem("显示窗口");
-            MenuItem hideItem = new MenuItem("隐藏到托盘");
-            MenuItem playItem = new MenuItem("开始播放");
-            MenuItem pauseItem = new MenuItem("暂停/继续");
-            MenuItem nextItem = new MenuItem("下一首");
-            MenuItem stopItem = new MenuItem("停止播放");
-            MenuItem exitItem = new MenuItem("退出");
-            showItem.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
-            hideItem.addActionListener(e -> SwingUtilities.invokeLater(() -> setVisible(false)));
-            playItem.addActionListener(e -> SwingUtilities.invokeLater(this::startPlayback));
-            pauseItem.addActionListener(e -> SwingUtilities.invokeLater(this::togglePause));
-            nextItem.addActionListener(e -> SwingUtilities.invokeLater(this::skipToNext));
-            stopItem.addActionListener(e -> SwingUtilities.invokeLater(this::stopPlayback));
-            exitItem.addActionListener(e -> SwingUtilities.invokeLater(this::exitApplication));
-            popup.add(showItem);
-            popup.add(hideItem);
-            popup.addSeparator();
-            popup.add(playItem);
-            popup.add(pauseItem);
-            popup.add(nextItem);
-            popup.add(stopItem);
-            popup.addSeparator();
-            popup.add(exitItem);
+            trayPopup = new PopupMenu();
+            trayPopup.setFont(UiFonts.ui());
+            trayShowItem = createTrayMenuItem();
+            trayHideItem = createTrayMenuItem();
+            trayPlayItem = createTrayMenuItem();
+            trayPauseItem = createTrayMenuItem();
+            trayNextItem = createTrayMenuItem();
+            trayStopItem = createTrayMenuItem();
+            trayExitItem = createTrayMenuItem();
+            trayShowItem.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
+            trayHideItem.addActionListener(e -> SwingUtilities.invokeLater(() -> setVisible(false)));
+            trayPlayItem.addActionListener(e -> SwingUtilities.invokeLater(this::startPlayback));
+            trayPauseItem.addActionListener(e -> SwingUtilities.invokeLater(this::togglePause));
+            trayNextItem.addActionListener(e -> SwingUtilities.invokeLater(this::skipToNext));
+            trayStopItem.addActionListener(e -> SwingUtilities.invokeLater(this::stopPlayback));
+            trayExitItem.addActionListener(e -> SwingUtilities.invokeLater(this::exitApplication));
+            trayPopup.add(trayShowItem);
+            trayPopup.add(trayHideItem);
+            trayPopup.addSeparator();
+            trayPopup.add(trayPlayItem);
+            trayPopup.add(trayPauseItem);
+            trayPopup.add(trayNextItem);
+            trayPopup.add(trayStopItem);
+            trayPopup.addSeparator();
+            trayPopup.add(trayExitItem);
 
-            trayIcon = new TrayIcon(image, "Timed Music Player v" + APP_VERSION, popup);
+            applyTrayLanguage();
+            trayIcon = new TrayIcon(image, I18n.t("tray.tooltip", APP_VERSION), trayPopup);
             trayIcon.setImageAutoSize(true);
             trayIcon.addActionListener(e -> SwingUtilities.invokeLater(this::showMainWindow));
             tray.add(trayIcon);
-            consoleLog("系统托盘图标已就绪（" + AppPaths.getOsFamily() + "）");
+            consoleLog(I18n.t("log.trayReady", AppPaths.getOsFamily()));
         } catch (AWTException ex) {
-            consoleLog("系统托盘初始化失败: " + ex.getMessage());
+            consoleLog(I18n.t("log.trayFailed", ex.getMessage()));
         }
+    }
+
+    private MenuItem createTrayMenuItem() {
+        MenuItem item = new MenuItem();
+        item.setFont(UiFonts.ui());
+        return item;
     }
 
     private void showMainWindow() {
@@ -445,19 +668,19 @@ public class MusicPlayer extends JFrame {
     private void promptAndSchedule() {
         String defaultTime = scheduleTime.isEmpty() ? "07:30" : scheduleTime;
         String timeStr = JOptionPane.showInputDialog(this,
-                "请输入定时播放时间（24小时制, 格式HH:mm）:", defaultTime);
+                I18n.t("dlg.schedule.prompt"), defaultTime);
         if (timeStr == null) {
             return;
         }
         timeStr = timeStr.trim();
         if (!timeStr.matches("\\d{2}:\\d{2}")) {
-            JOptionPane.showMessageDialog(this, "请输入正确时间格式，如08:25");
+            JOptionPane.showMessageDialog(this, I18n.t("dlg.schedule.badFormat"));
             return;
         }
         try {
             LocalTime.parse(timeStr, TIME_FMT);
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(this, "无效时间: " + timeStr);
+            JOptionPane.showMessageDialog(this, I18n.t("dlg.schedule.badTime", timeStr));
             return;
         }
         String[] parts = timeStr.split(":");
@@ -498,7 +721,7 @@ public class MusicPlayer extends JFrame {
             ((Timer) e.getSource()).stop();
             if (shouldRunScheduledPlayback()) {
                 consoleLog("定时播放触发，开始播放");
-                notifyTray("定时播放已开始");
+                notifyTray(I18n.t("notify.scheduleStarted"));
                 startPlayback();
             } else {
                 consoleLog("今日为周末，跳过定时播放");
@@ -506,7 +729,7 @@ public class MusicPlayer extends JFrame {
             dailyTimer = new Timer(periodMs, ev -> {
                 if (shouldRunScheduledPlayback()) {
                     consoleLog("每日定时播放触发，开始播放");
-                    notifyTray("每日定时播放已开始");
+                    notifyTray(I18n.t("notify.dailyScheduleStarted"));
                     startPlayback();
                 } else {
                     consoleLog("今日为周末，跳过定时播放");
@@ -518,8 +741,7 @@ public class MusicPlayer extends JFrame {
         schedulerTimer.setRepeats(false);
         schedulerTimer.start();
         consoleLog("定时播放设置成功，将在 " + scheduledTime.getTime() + " 首次触发。");
-        updateStatus("定时: " + scheduleTime
-                + (SystemKeepAwake.isActive() ? " | 强制不关机" : ""));
+        updateScheduleStatus();
         if (autostartCheckBox != null && autostartCheckBox.isSelected() && !AutostartManager.isEnabled()) {
             applyAutostartPreference(true, false);
         }
@@ -534,12 +756,8 @@ public class MusicPlayer extends JFrame {
     private void offerPreventSleepChoice() {
         int choice = JOptionPane.showConfirmDialog(
                 this,
-                "已设置定时播放 " + scheduleTime + "。\n\n"
-                        + "是否启用「强制不关机」？\n\n"
-                        + "· 启用后：阻止电脑自动睡眠/休眠/待机关机，保证到点可播放\n"
-                        + "· 屏幕仍可正常关闭熄屏，不影响省电熄屏\n"
-                        + "· 您手动退出本应用时，会自动恢复原来的电源选项",
-                "强制不关机",
+                I18n.t("dlg.preventSleep.offer", scheduleTime),
+                I18n.t("dlg.preventSleep.title"),
                 JOptionPane.YES_NO_OPTION,
                 JOptionPane.QUESTION_MESSAGE);
         if (choice == JOptionPane.YES_OPTION) {
@@ -559,19 +777,19 @@ public class MusicPlayer extends JFrame {
             }
             if (ok) {
                 consoleLog("已启用强制不关机：阻止自动睡眠，屏幕可正常熄屏");
-                updateStatus("定时: " + scheduleTime + " | 强制不关机");
+                updateScheduleStatus();
                 if (interactive) {
                     JOptionPane.showMessageDialog(this,
-                            "已启用强制不关机。\n屏幕可以照常关闭；退出本应用后会恢复原先电源选项。",
-                            "强制不关机",
+                            I18n.t("dlg.preventSleep.enabled"),
+                            I18n.t("dlg.preventSleep.title"),
                             JOptionPane.INFORMATION_MESSAGE);
                 }
             } else {
                 consoleLog("启用强制不关机失败: " + SystemKeepAwake.getLastError());
                 if (interactive) {
                     JOptionPane.showMessageDialog(this,
-                            "启用强制不关机失败：\n" + SystemKeepAwake.getLastError(),
-                            "强制不关机",
+                            I18n.t("dlg.preventSleep.failed", SystemKeepAwake.getLastError()),
+                            I18n.t("dlg.preventSleep.title"),
                             JOptionPane.ERROR_MESSAGE);
                 }
             }
@@ -586,13 +804,13 @@ public class MusicPlayer extends JFrame {
                 consoleLog("已关闭强制不关机，电源选项已恢复");
                 if (interactive) {
                     JOptionPane.showMessageDialog(this,
-                            "已恢复您原来的电源选项（睡眠/休眠设置）。",
-                            "强制不关机",
+                            I18n.t("dlg.preventSleep.restored"),
+                            I18n.t("dlg.preventSleep.title"),
                             JOptionPane.INFORMATION_MESSAGE);
                 }
             }
             if (scheduleActive) {
-                updateStatus("定时: " + scheduleTime);
+                updateScheduleStatus();
             }
             String err = SystemKeepAwake.getLastError();
             if (err != null && !err.isEmpty()) {
@@ -627,7 +845,7 @@ public class MusicPlayer extends JFrame {
             scheduleTime = "";
             setPreventSleep(false, false);
             consoleLog("定时播放已取消，手动播放控制已恢复");
-            updateStatus("就绪");
+            updateStatusKey("status.ready");
             saveConfigQuietly();
         }
     }
@@ -671,8 +889,7 @@ public class MusicPlayer extends JFrame {
             URL url = uri.toURL();
             StreamConfig config = new StreamConfig(url.toString(), playDuration);
             streamConfigs.add(config);
-            streamListModel.addElement("地址：" + urlStr + " 播放时长："
-                    + (playDuration == 0 ? "默认60秒" : playDuration + "秒"));
+            streamListModel.addElement(formatStreamItem(config));
             consoleLog("添加流媒体地址: " + urlStr);
         } catch (Exception e) {
             consoleLog("无效的URL: " + urlStr + " (" + e.getMessage() + ")");
@@ -691,7 +908,7 @@ public class MusicPlayer extends JFrame {
 
     private void startPlayback() {
         if (musicFiles.isEmpty() && streamConfigs.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "请先添加音乐文件或流媒体配置！");
+            JOptionPane.showMessageDialog(this, I18n.t("dlg.needMedia"));
             return;
         }
 
@@ -703,7 +920,7 @@ public class MusicPlayer extends JFrame {
                 throw new NumberFormatException("negative");
             }
         } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "请填写正确的总时长数字，默认使用 60 秒");
+            JOptionPane.showMessageDialog(this, I18n.t("dlg.invalidTotalDuration"));
             totalMusicDuration = 60;
             playDurationField.setText("60");
         }
@@ -711,7 +928,7 @@ public class MusicPlayer extends JFrame {
         totalPlayedTime = 0;
         isPlayingStream = false;
         streamListAllPlayed = false;
-        pauseButton.setText("暂停");
+        pauseButton.setText(I18n.t("btn.pause"));
 
         List<Object> playList = buildPlaybackList();
         playbackIterator = playList.iterator();
@@ -732,7 +949,7 @@ public class MusicPlayer extends JFrame {
 
         if (playbackIterator == null || !playbackIterator.hasNext()) {
             consoleLog("播放列表结束。");
-            updateStatus("播放结束");
+            updateStatusKey("status.ended");
             stopCountdown();
             nowPlaying = "";
             return;
@@ -745,7 +962,7 @@ public class MusicPlayer extends JFrame {
             int remainingTime = totalMusicDuration - (int) totalPlayedTime;
             nowPlaying = musicFile.getName();
             consoleLog("播放本地音乐: " + nowPlaying);
-            updateStatus("正在播放: " + nowPlaying);
+            updateStatusKey("status.playing", nowPlaying);
 
             AudioPlayer player = new AudioPlayer();
             player.setVolume(volume);
@@ -781,7 +998,7 @@ public class MusicPlayer extends JFrame {
             StreamConfig stream = (StreamConfig) item;
             nowPlaying = stream.getUrl();
             consoleLog("播放流媒体: " + nowPlaying);
-            updateStatus("正在播放流媒体");
+            updateStatusKey("status.playingStream");
             int duration = stream.getPlayDuration() == 0 ? 60 : stream.getPlayDuration();
 
             AudioPlayer player = new AudioPlayer();
@@ -861,9 +1078,9 @@ public class MusicPlayer extends JFrame {
             if (remainingSeconds > 0) {
                 int m = remainingSeconds / 60;
                 int s = remainingSeconds % 60;
-                countdownLabel.setText(String.format("倒计时: %02d:%02d", m, s));
+                countdownLabel.setText(I18n.t("countdown", m, s));
             } else {
-                countdownLabel.setText("倒计时: --");
+                countdownLabel.setText(I18n.t("countdown.empty"));
             }
         });
     }
@@ -881,16 +1098,16 @@ public class MusicPlayer extends JFrame {
         }
         if (player.isPaused()) {
             player.resume();
-            pauseButton.setText("暂停");
+            pauseButton.setText(I18n.t("btn.pause"));
             // Recreate one-shot timer with remaining seconds (Swing Timer restart is not a pause)
             if (pausedSegmentCallback != null && remainingSeconds > 0) {
                 startSegmentTimer(remainingSeconds, pausedSegmentCallback);
             }
             consoleLog("继续播放");
-            updateStatus("正在播放: " + nowPlaying);
+            updateStatusKey("status.playing", nowPlaying);
         } else if (player.isPlaying()) {
             player.pause();
-            pauseButton.setText("继续");
+            pauseButton.setText(I18n.t("btn.resume"));
             if (playTimer != null) {
                 // Capture callback by wrapping: store remaining; callback kept in field below
                 playTimer.stop();
@@ -899,7 +1116,7 @@ public class MusicPlayer extends JFrame {
                 countdownTimer.stop();
             }
             consoleLog("已暂停");
-            updateStatus("已暂停: " + nowPlaying);
+            updateStatusKey("status.paused", nowPlaying);
         }
     }
 
@@ -923,12 +1140,16 @@ public class MusicPlayer extends JFrame {
         isPlayingStream = false;
         streamListAllPlayed = false;
         nowPlaying = "";
-        pauseButton.setText("暂停");
+        pauseButton.setText(I18n.t("btn.pause"));
         // Keep schedule unless user cancels it explicitly; only restore play if no schedule
         if (!scheduleActive) {
             playButton.setEnabled(true);
         }
-        updateStatus(scheduleActive ? "定时: " + scheduleTime : "已停止");
+        if (scheduleActive) {
+            updateScheduleStatus();
+        } else {
+            updateStatusKey("status.stopped");
+        }
         consoleLog("播放已停止");
     }
 
@@ -947,6 +1168,24 @@ public class MusicPlayer extends JFrame {
         }
     }
 
+    private void updateScheduleStatus() {
+        if (SystemKeepAwake.isActive()) {
+            updateStatusKey("status.scheduleStayAwake", scheduleTime);
+        } else {
+            updateStatusKey("status.schedule", scheduleTime);
+        }
+    }
+
+    private void updateStatusKey(String key, Object... args) {
+        statusKey = key;
+        statusArgs = args == null ? new Object[0] : args.clone();
+        updateStatusFromKey();
+    }
+
+    private void updateStatusFromKey() {
+        updateStatus(I18n.t(statusKey, statusArgs));
+    }
+
     private void updateStatus(String text) {
         SwingUtilities.invokeLater(() -> {
             if (statusLabel != null) {
@@ -957,7 +1196,7 @@ public class MusicPlayer extends JFrame {
 
     private void notifyTray(String message) {
         if (trayIcon != null) {
-            trayIcon.displayMessage("Timed Music Player", message, TrayIcon.MessageType.INFO);
+            trayIcon.displayMessage(I18n.t("app.title"), message, TrayIcon.MessageType.INFO);
         }
     }
 
@@ -1003,17 +1242,22 @@ public class MusicPlayer extends JFrame {
             root.put("scheduleTime", scheduleTime);
             root.put("autostart", autostartCheckBox != null && autostartCheckBox.isSelected());
             root.put("preventSleep", preventSleepCheckBox != null && preventSleepCheckBox.isSelected());
+            root.put("uiLanguage", I18n.getPreference());
             root.put("version", APP_VERSION);
             // Prefer jar directory so reboot autostart finds the same config
             File configTarget = resolveConfigFile();
             Files.write(configTarget.toPath(), root.toString(2).getBytes(StandardCharsets.UTF_8));
-            consoleLog("保存设置成功: " + configTarget.getAbsolutePath());
+            consoleLog(I18n.t("log.configSaved", configTarget.getAbsolutePath()));
         } catch (Exception e) {
-            consoleLog("保存设置失败: " + e.getMessage());
+            consoleLog(I18n.t("log.configSaveFailed", e.getMessage()));
         }
     }
 
     private File resolveConfigFile() {
+        return resolveConfigFileStatic();
+    }
+
+    private static File resolveConfigFileStatic() {
         File jar = AppPaths.getJarFile();
         if (jar != null && jar.getParentFile() != null) {
             return new File(jar.getParentFile(), CONFIG_FILE);
@@ -1033,6 +1277,7 @@ public class MusicPlayer extends JFrame {
         try {
             String content = new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8);
             JSONObject root = new JSONObject(content);
+            I18n.setPreference(root.optString("uiLanguage", I18n.getPreference()));
 
             musicFiles.clear();
             musicFolders.clear();
@@ -1077,10 +1322,11 @@ public class MusicPlayer extends JFrame {
             volumeSlider.setValue(Math.round(volume * 100));
             autostartCheckBox.setSelected(autostartEnabled || AutostartManager.isEnabled());
             preventSleepCheckBox.setSelected(preventSleep);
+            applyLanguage();
 
-            consoleLog("加载设置成功: " + configFile.getAbsolutePath());
+            consoleLog(I18n.t("log.configLoaded", configFile.getAbsolutePath()));
         } catch (Exception e) {
-            consoleLog("加载设置失败: " + e.getMessage());
+            consoleLog(I18n.t("log.configLoadFailed", e.getMessage()));
         }
     }
 
@@ -1111,9 +1357,8 @@ public class MusicPlayer extends JFrame {
                     consoleLog("已启用开机自启（" + AppPaths.getOsFamily() + "）。请同时设置定时播放时间。");
                     if (scheduleTime == null || scheduleTime.isEmpty()) {
                         JOptionPane.showMessageDialog(this,
-                                "开机自启已开启。\n请再设置“定时播放”时间，关机重启后才会到点自动播放。\n"
-                                        + "若开机时已过设定时间但在 2 小时内，也会自动补播一次。",
-                                "开机自启",
+                                I18n.t("dlg.autostart.enabled"),
+                                I18n.t("dlg.autostart.title"),
                                 JOptionPane.INFORMATION_MESSAGE);
                     }
                 } else {
@@ -1126,8 +1371,8 @@ public class MusicPlayer extends JFrame {
             consoleLog("设置开机自启失败: " + ex.getMessage());
             if (interactive) {
                 JOptionPane.showMessageDialog(this,
-                        "设置开机自启失败:\n" + ex.getMessage(),
-                        "开机自启",
+                        I18n.t("dlg.autostart.failed", ex.getMessage()),
+                        I18n.t("dlg.autostart.title"),
                         JOptionPane.ERROR_MESSAGE);
             }
         }
@@ -1142,7 +1387,7 @@ public class MusicPlayer extends JFrame {
         if (SystemTray.isSupported() && trayIcon != null) {
             setVisible(false);
             consoleLog("开机自启：已最小化到托盘");
-            notifyTray("开机自启完成，定时任务已就绪");
+            notifyTray(I18n.t("notify.autostartReady"));
         } else {
             setVisible(true);
             consoleLog("开机自启：当前无托盘，保持窗口显示");
@@ -1169,7 +1414,7 @@ public class MusicPlayer extends JFrame {
             long minutesLate = Duration.between(todayAt, now).toMinutes();
             if (minutesLate <= MISSED_SCHEDULE_GRACE_MINUTES) {
                 consoleLog("检测到关机错过定时（迟到 " + minutesLate + " 分钟），正在补播…");
-                notifyTray("正在补播错过的定时音乐");
+                notifyTray(I18n.t("notify.catchUp"));
                 startPlayback();
             } else {
                 consoleLog("已超过补播宽限（" + MISSED_SCHEDULE_GRACE_MINUTES + " 分钟），等待明日定时");
@@ -1366,6 +1611,8 @@ public class MusicPlayer extends JFrame {
             }
         } catch (Exception ignored) {
         }
+        I18n.loadPreferenceFromConfig(resolveConfigFileStatic());
+        UiFonts.applySwingDefaults();
         EventQueue.invokeLater(() -> {
             MusicPlayer player = new MusicPlayer();
             player.loadConfig();

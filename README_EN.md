@@ -13,6 +13,7 @@ A Java Swing timed music player for local folders and streams, with daily schedu
 - **Force stay awake**: optional after scheduling — blocks auto sleep/hibernate while allowing the display to turn off; restores power policy on exit
 - **Tray / menu bar residency**: closing the window hides to tray (Windows notification area, macOS menu bar)
 - Shuffle, skip, pause/resume (PCM), volume, fade-out, countdown
+- Bilingual UI language selector (auto / Chinese / English) plus improved Chinese fonts, window centering, and control layout
 - Config save/load and CLI flags
 
 ## Requirements
@@ -76,6 +77,11 @@ If the machine was off at the scheduled time and boots within **120 minutes** af
 Exiting the app, canceling the schedule, or unchecking the option restores the previous policy. Exit while a schedule is active shows a confirmation dialog.
 
 ## Changelog
+
+### v2.3.0
+
+- Added persisted bilingual UI language selection
+- Fixed Chinese tray tofu/squares, initial window centering/clipping, and cramped playback controls
 
 ### v2.2.0
 
